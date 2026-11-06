@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pedestrian Detection | Computer Vision Project</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<header class="hero">
+  <h1>🚶 Pedestrian Detection</h1>
+  <p>Classical (HOG + SVM) &amp; Deep Learning (YOLOv8) · Photo · Video · Live Camera</p>
+  <span id="engineBadge" class="badge">checking engine…</span>
+</header>
+
+<main class="container">
+
+  <!-- ============ SELECTION BAR ============ -->
+  <section class="card toolbar">
+    <div class="tabs">
+      <button class="tab active" data-target="panel-image">🖼 Photo</button>
+      <button class="tab" data-target="panel-video">🎬 Video</button>
+      <button class="tab" data-target="panel-live">📷 Live Camera</button>
+    </div>
+
+    <label class="select-wrap">
+      Detector
+      <select id="backend">
+        <option value="hog">HOG + SVM (classical)</option>
+        <option value="yolo">YOLOv8n (deep learning)</option>
+      </select>
+    </label>
+  </section>
+
+  <!-- ============ PANEL 1 : PHOTO ============ -->
+  <section id="panel-image" class="panel active card">
+    <h2>Detect pedestrians in a photo</h2>
+
+    <label class="dropzone">
+      <input type="file" id="imgInput" accept="image/*" hidden>
+      <span>📁 Click to choose an image (jpg / png)</span>
+    </label>
+
+    <p id="imgStatus" class="status">No image selected.</p>
+    <div id="imgStats" class="chips"></div>
+
+    <div class="grid2">
+      <figure id="imgInWrap" class="hidden">
+        <figcaption>Input</figcaption>
+        <img id="imgIn" alt="input">
+      </figure>
+      <figure id="imgOutWrap" class="hidden">
+        <figcaption>Detected output</figcaption>
+        <img id="imgOut" alt="output">
+      </figure>
+    </div>
+  </section>
+
+  <!-- ============ PANEL 2 : VIDEO ============ -->
+  <section id="panel-video" class="panel card">
+    <h2>Detect pedestrians in a video</h2>
+
+    <label class="dropzone">
+      <input type="file" id="videoInput" accept="video/*" hidden>
+      <span>🎬 Click to choose a video (mp4 / avi / mov)</span>
+    </label>
+
+    <button id="videoBtn" class="btn">▶ Process video</button>
+    <p id="videoStatus" class="status">No video selected.</p>
+    <div id="videoStats" class="chips"></div>
+
+    <figure id="videoOutWrap" class="hidden">
+      <figcaption>Processed output</figcaption>
+      <video id="videoOut" controls playsinline></video>
+      <a id="videoDl" class="btn ghost" download>⬇ Download result</a>
+    </figure>
+  </section>
+
+  <!-- ============ PANEL 3 : LIVE CAMERA ============ -->
+  <section id="panel-live" class="panel card">
+    <h2>Real-time detection from your webcam</h2>
+
+    <div class="row">
+      <button id="liveStart" class="btn">▶ Start camera</button>
+      <button id="liveStop" class="btn ghost">■ Stop</button>
+    </div>
+
+    <p id="liveStatus" class="status">Camera is off.</p>
+    <div id="liveStats" class="chips"></div>
+
+    <div class="live-wrap">
+      <video id="cam" autoplay muted playsinline></video>
+      <canvas id="canvas" class="hidden"></canvas>
+    </div>
+  </section>
+
+</main>
+<script>
+/* ============================================================
+   helpers
+   ============================================================ */
+const $ = (s) => document.querySelector(s);
+const backendSel = $('#backend');
+const backend = () => backendSel.value;
+
+function setStatus(id, text, isError = false) {
+  const el = document.getElementById(id);
+  el.textContent = text;
+  el.classList.toggle('error', isError);
+}
+
+function setChips(id, pairs) {
+  const el = document.getElementById(id);
+  el.innerHTML = pairs
+    .map(([k, v]) => `<span class="chip"><b>${v}</b> ${k}</span>`)
+    .join('');
+}
+
+/* ============================================================
+   selection bar (tabs)
+   ============================================================ */
+document.querySelectorAll('.tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(btn.dataset.target).classList.add('active');
+    if (btn.dataset.target !== 'panel-live') stopLive();
+  });
+});
+
+/* ============================================================
+   engine availability check
+   ============================================================ */
+fetch('/api/health')
+  .then((r) => r.json())
+  .then((j) => {
+    const badge = $('#engineBadge');
+    badge.textContent = j.backends.includes('yolo')
+      ? 'HOG+SVM · YOLOv8 ready'
+      : 'HOG+SVM ready (YOLO not installed)';
+    if (!j.backends.includes('yolo')) {
+      const opt = backendSel.querySelector('option[value="yolo"]');
+      opt.disabled = true;
+      opt.textContent = 'YOLOv8n — pip install ultralytics';
+    }
+  })
+  .catch(() => ($('#engineBadge').textContent = 'server offline'));
+
+/* ============================================================
+   1. PHOTO
+   ============================================================ */
+$('#imgInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  $('#imgIn').src = URL.createObjectURL(file);
+  $('#imgInWrap').classList.remove('hidden');
+  $('#imgOutWrap').classList.add('hidden');
+  setChips('imgStats', []);
+  setStatus('imgStatus', 'Detecting pedestrians…');
+
+  const fd = new FormData();
+  fd.append('image', file);
+  fd.append('backend', backend());
+
+  try {
+    const r = await fetch('/api/image', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'Detection failed');
+
+    $('#imgOut').src = j.image;
+    $('#imgOutWrap').classList.remove('hidden');
+    setStatus('imgStatus', `✅ Done — ${j.count} pedestrian(s) detected.`);
+    setChips('imgStats', [
+      ['pedestrians', j.count],
+      ['inference time', j.ms + ' ms'],
+      ['resolution', `${j.width}×${j.height}`],
+      ['detector', backend().toUpperCase()],
+    ]);
+  } catch (err) {
+    setStatus('imgStatus', '❌ ' + err.message, true);
+  }
+});
+
+/* ============================================================
+   2. VIDEO
+   ============================================================ */
+$('#videoBtn').addEventListener('click', async () => {
+  const file = $('#videoInput').files[0];
+  if (!file) return setStatus('videoStatus', 'Please choose a video first.', true);
+
+  $('#videoOutWrap').classList.add('hidden');
+  setChips('videoStats', []);
+  setStatus('videoStatus', '⏳ Processing video — this may take a while…');
+  $('#videoBtn').disabled = true;
+
+  const fd = new FormData();
+  fd.append('video', file);
+  fd.append('backend', backend());
+
+  try {
+    const r = await fetch('/api/video', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'Processing failed');
+
+    const videoEl = $('#videoOut');
+    videoEl.src = j.video_url;
+    videoEl.type = 'video/mp4';
+    videoEl.load();
+    $('#videoDl').href = j.video_url;
+    $('#videoOutWrap').classList.remove('hidden');
+    setStatus('videoStatus', '✅ Video processed successfully.');
+    setChips('videoStats', [
+      ['frames', j.frames],
+      ['time', j.seconds + ' s'],
+      ['total detections', j.detections],
+      ['peak per frame', j.peak],
+      ['throughput', j.fps + ' fps'],
+    ]);
+  } catch (err) {
+    setStatus('videoStatus', '❌ ' + err.message, true);
+  } finally {
+    $('#videoBtn').disabled = false;
+  }
+});
+
+/* ============================================================
+   3. LIVE CAMERA
+   ============================================================ */
+const cam = $('#cam');
+const canvas = $('#canvas');
+const ctx = canvas.getContext('2d');
+let stream = null, timer = null, busy = false;
+
+async function startLive() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: 640, height: 480 }, audio: false,
+    });
+  } catch (e) {
+    return setStatus('liveStatus', '❌ Camera permission denied / no camera.', true);
+  }
+  cam.srcObject = stream;
+  await cam.play();
+  canvas.classList.remove('hidden');
+  cam.classList.add('hidden');
+  busy = false;
+  timer = setInterval(sendFrame, 200);          // ~5 frames / second
+  setStatus('liveStatus', '🟢 Live — detecting…');
+}
+
+function stopLive() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  canvas.classList.add('hidden');
+  cam.classList.remove('hidden');
+  setStatus('liveStatus', 'Camera is off.');
+}
+
+async function sendFrame() {
+  if (busy || !cam.videoWidth) return;
+  busy = true;
+
+  const w = cam.videoWidth, h = cam.videoHeight;
+  canvas.width = w; canvas.height = h;
+  ctx.drawImage(cam, 0, 0, w, h);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+
+  try {
+    const r = await fetch('/api/frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: dataUrl, backend: backend() }),
+    });
+    const j = await r.json();
+    if (j.ok) {
+      const img = new Image();
+      img.onload = () => ctx.drawImage(img, 0, 0, w, h);
+      img.src = j.image;
+      setStatus('liveStatus', `🟢 Live — ${j.count} pedestrian(s), ${j.ms} ms/frame`);
+      setChips('liveStats', [
+        ['pedestrians', j.count],
+        ['latency', j.ms + ' ms'],
+        ['detector', backend().toUpperCase()],
+      ]);
+    }
+  } catch (e) { /* silently skip a dropped frame */ }
+
+  busy = false;
+}
+
+$('#liveStart').addEventListener('click', startLive);
+$('#liveStop').addEventListener('click', stopLive);
+</script>
+</body>
+</html>
