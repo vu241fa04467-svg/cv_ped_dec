@@ -26,6 +26,7 @@ def no_cache(response):
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
+DIST_DIR = os.path.join(BASE_DIR, "frontend", "dist")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -60,8 +61,25 @@ def _open_writer(path, fps, size):
 # ============================================================
 # ROUTES
 # ============================================================
-@app.route("/")
-def index():
+@app.route("/", defaults={"path": ""})
+@app.route("/<path:path>")
+def index(path):
+    if path.startswith("api/"):
+        return jsonify({"ok": False, "error": "Not found"}), 404
+    if path.startswith("outputs/"):
+        return send_from_directory(OUTPUT_DIR, path.split("outputs/", 1)[1])
+
+    if os.path.isdir(DIST_DIR):
+        safe_path = path.replace("\\", "/").strip("/") if path else ""
+        if safe_path in ("", "."):
+            return send_from_directory(DIST_DIR, "index.html")
+        if any(part == ".." for part in safe_path.split("/")):
+            return send_from_directory(DIST_DIR, "index.html")
+        file_path = os.path.join(DIST_DIR, *safe_path.split("/"))
+        if os.path.isfile(file_path):
+            return send_from_directory(DIST_DIR, safe_path)
+        return send_from_directory(DIST_DIR, "index.html")
+
     return render_template("index.html")
 
 
